@@ -1,0 +1,53 @@
+name: Web 冒烟
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: web-smoke-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  smoke-web:
+    name: Web 生产构建冒烟
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v4
+
+      - name: 安装 pnpm
+        uses: pnpm/action-setup@v4
+
+      - name: 安装 Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: pnpm
+
+      - name: 安装依赖
+        run: pnpm install --frozen-lockfile
+
+      - name: 构建 Web 生产产物
+        run: pnpm exec vite build --config web/vite.config.ts
+
+      - name: 安装 Chromium 和系统依赖
+        run: pnpm exec playwright install --with-deps --only-shell chromium
+
+      - name: 用 Midscene 在 Chromium 中跑冒烟
+        run: pnpm exec playwright test --config e2e/playwright.config.ts
+
+      - name: 上传失败追踪
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: web-smoke-trace
+          path: e2e/test-results/**/trace.zip
+          if-no-files-found: ignore
