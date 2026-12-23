@@ -1,42 +1,14 @@
-import { execFile } from "node:child_process";
-import { fileURLToPath } from "node:url";
-import { promisify } from "node:util";
+import { requestCoverage, saveCoverage } from "@canyonjs/native-coverage/collector";
 
-const cli = fileURLToPath(
-  new URL("../../packages/native-coverage/bin/native-coverage.mjs", import.meta.url),
-);
-
-export async function flushNativeCoverage(
+export async function captureNativeCoverage(
   platform: "android" | "ios",
   device: string,
   app: string,
+  label: string,
 ) {
-  const manifest = process.env.NATIVE_COVERAGE_MANIFEST;
-  if (!manifest) return;
-  try {
-    const { stdout } = await promisify(execFile)(
-      process.execPath,
-      [
-        cli,
-        "flush",
-        "--platform",
-        platform,
-        "--device",
-        device,
-        "--app",
-        app,
-        "--manifest",
-        manifest,
-        "--output",
-        "build/native-coverage/raw",
-      ],
-      { timeout: 20000 },
-    );
-    console.log(stdout.trim());
-  } catch (error) {
-    throw new Error(
-      `收集 ${platform} 覆盖率失败：${error instanceof Error ? error.message : String(error)}`,
-      { cause: error },
-    );
-  }
+  const output = process.env.NATIVE_COVERAGE_OUTPUT;
+  if (!output) return;
+  const coverage = await requestCoverage({ platform, device, app });
+  const path = await saveCoverage(output, coverage, `${platform}-${label}`);
+  console.log(`已在 runner 保存 ${label} 的原始覆盖率：${path}`);
 }

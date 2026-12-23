@@ -111,10 +111,9 @@ jobs:
         run: |
           start=$(date +%s)
           pnpm coverage:build:ios
-          manifest=$(<build/native-coverage/ios/latest-manifest.txt)
           {
-            echo "NATIVE_COVERAGE_MANIFEST=$manifest"
-            echo "IOS_APP_PATH=$(dirname "$manifest")/app.app"
+            echo "NATIVE_COVERAGE_OUTPUT=$GITHUB_WORKSPACE/build/native-coverage/raw"
+            echo "IOS_APP_PATH=$GITHUB_WORKSPACE/build/native-coverage/ios/DerivedData/Build/Products/Release-iphonesimulator/app.app"
             echo "IOS_BUNDLE_ID=com.yourorgname.app.coverage"
             echo "APP_ID=com.yourorgname.app.coverage"
             echo "xcodebuild_s=$(( $(date +%s) - start ))"
@@ -146,23 +145,13 @@ jobs:
           bash e2e/scripts/run-ios-smoke.sh
           echo "smoke_script_s=$(( $(date +%s) - start ))" >> "$GITHUB_ENV"
 
-      - name: 生成 iOS 覆盖率报告
-        if: inputs.native_coverage
-        run: |
-          pnpm coverage:test
-          pnpm coverage:native report --manifest "$NATIVE_COVERAGE_MANIFEST" \
-            --input build/native-coverage/raw --output build/native-coverage/report
-
-      - name: 归档 iOS 覆盖率产物
+      - name: 归档 iOS 原始覆盖率快照
         if: ${{ always() && inputs.native_coverage }}
         uses: actions/upload-artifact@v4
         with:
           name: ios-native-js-coverage
-          path: |
-            build/native-coverage/ios/nc-*/manifest.json
-            build/native-coverage/ios/nc-*/baseline.json
-            build/native-coverage/raw/*.json
-            build/native-coverage/report/coverage-final.json
+          path: build/native-coverage/raw/*.json
+          if-no-files-found: error
 
       - name: 写入耗时摘要
         if: always()

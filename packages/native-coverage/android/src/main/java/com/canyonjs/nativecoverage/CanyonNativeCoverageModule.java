@@ -1,144 +1,258 @@
 package com.canyonjs.nativecoverage;
 
 import android.content.pm.ApplicationInfo;
+import android.net.Credentials;
+import android.net.LocalServerSocket;
+import android.net.LocalSocket;
 import android.system.ErrnoException;
 import android.system.Os;
+import android.system.OsConstants;
+import android.util.Log;
 import com.facebook.react.bridge.Promise;
 import com.facebook.react.bridge.ReactApplicationContext;
 import com.facebook.react.module.annotations.ReactModule;
-import java.io.BufferedReader;
-import java.io.File;
-import java.io.FileInputStream;
-import java.io.FileNotFoundException;
-import java.io.FileOutputStream;
 import java.io.IOException;
-import java.io.InputStreamReader;
-import java.io.OutputStreamWriter;
 import java.nio.charset.StandardCharsets;
-import java.util.concurrent.Executor;
-import java.util.concurrent.Executors;
-import java.util.regex.Pattern;
+import java.util.UUID;
+import java.util.concurrent.ArrayBlockingQueue;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.ScheduledThreadPoolExecutor;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
 
 @ReactModule(name = NativeCanyonNativeCoverageSpec.NAME)
 public final class CanyonNativeCoverageModule extends NativeCanyonNativeCoverageSpec {
-  private static final Pattern SNAPSHOT_NAME =
-      Pattern.compile("(?:[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}|checkpoint-[a-z0-9-]{8,80})\\.json");
+  private static final String TAG = "CanyonNativeCoverage";
+  private static final String SOCKET_PREFIX = "canyon-native-coverage-";
+  private static final long REQUEST_TIMEOUT_SECONDS = 12;
+  private static final int ROOT_UID = 0;
+  private static final int SHELL_UID = 2000;
 
-  // 多个 JS runtime 共用应用沙箱；使用同一后台队列串行处理文件操作。
-  private static final Executor IO =
-      Executors.newSingleThreadExecutor(task -> new Thread(task, "canyon-native-coverage"));
+  private static final class Request {
+    final String id = UUID.randomUUID().toString();
+    final LocalSocket connection;
+    ScheduledFuture<?> timeout;
+    boolean delivered;
+    boolean responding;
+
+    Request(LocalSocket connection) {
+      this.connection = connection;
+    }
+  }
 
   private final ReactApplicationContext context;
+  private final Object lock = new Object();
+  private final ExecutorService responses =
+      new ThreadPoolExecutor(
+          1, 1, 0, TimeUnit.SECONDS, new ArrayBlockingQueue<>(1),
+          task -> new Thread(task, "canyon-coverage-response"));
+  private final ScheduledThreadPoolExecutor timeouts =
+      new ScheduledThreadPoolExecutor(1, task -> new Thread(task, "canyon-coverage-timeout"));
+
+  private LocalServerSocket server;
+  private Request activeRequest;
+  private boolean invalidated;
 
   public CanyonNativeCoverageModule(ReactApplicationContext context) {
     super(context);
     this.context = context;
+    timeouts.setRemoveOnCancelPolicy(true);
+  }
+
+  @Override
+  public void start(Promise promise) {
+    if (!isCoverageEnabled()) {
+      promise.resolve(false);
+      return;
+    }
+
+    try {
+      boolean started;
+      synchronized (lock) {
+        started = !invalidated;
+        if (started && server == null) {
+          LocalServerSocket listener = new LocalServerSocket(SOCKET_PREFIX + context.getPackageName());
+          try {
+            new Thread(() -> acceptRequests(listener), "canyon-coverage-accept").start();
+            server = listener;
+          } catch (RuntimeException | Error error) {
+            closeListener(listener);
+            throw error;
+          }
+        }
+      }
+      promise.resolve(started);
+    } catch (IOException | SecurityException error) {
+      promise.reject("E_NATIVE_COVERAGE_SOCKET", "无法启动覆盖率监听。", error);
+    }
   }
 
   @Override
   public void readRequest(Promise promise) {
-    if (!isDebuggable()) {
-      promise.resolve("");
-      return;
+    String requestId = "";
+    synchronized (lock) {
+      if (activeRequest != null && !activeRequest.delivered) {
+        activeRequest.delivered = true;
+        requestId = activeRequest.id;
+      }
     }
-
-    IO.execute(
-        () -> {
-          try {
-            promise.resolve(readRequestFile(new File(coverageDirectory(), "request.json")));
-          } catch (IOException | SecurityException error) {
-            promise.reject("E_NATIVE_COVERAGE_IO", "无法读取覆盖率请求。", error);
-          }
-        });
+    promise.resolve(requestId);
   }
 
   @Override
-  public void writeReady(String json, Promise promise) {
-    if (!isDebuggable()) {
-      promise.resolve(false);
-      return;
+  public void respond(String requestId, String json, Promise promise) {
+    synchronized (lock) {
+      Request request = activeRequest;
+      if (request != null && request.delivered && !request.responding
+          && request.id.equals(requestId) && json != null) {
+        request.responding = true;
+        try {
+          responses.execute(() -> sendResponse(request, json, promise));
+          return;
+        } catch (RejectedExecutionException error) {
+          closeActiveRequestLocked();
+        }
+      }
     }
-    writeCoverageFile("ready.json", json, promise);
+    promise.resolve(false);
   }
 
   @Override
-  public void writeSnapshot(String name, String json, Promise promise) {
-    if (!isDebuggable()) {
-      promise.resolve(false);
-      return;
+  public void invalidate() {
+    synchronized (lock) {
+      invalidated = true;
+      stopServerLocked();
+      timeouts.shutdownNow();
+      responses.shutdown();
     }
-    if (name == null || !SNAPSHOT_NAME.matcher(name).matches()) {
-      promise.reject("E_NATIVE_COVERAGE_FILENAME", "覆盖率快照文件名无效。");
-      return;
-    }
-    writeCoverageFile(name, json, promise);
+    super.invalidate();
   }
 
-  private boolean isDebuggable() {
-    return (context.getApplicationInfo().flags & ApplicationInfo.FLAG_DEBUGGABLE) != 0;
+  private boolean isCoverageEnabled() {
+    return context.getPackageName().endsWith(".coverage")
+        && (context.getApplicationInfo().flags & ApplicationInfo.FLAG_DEBUGGABLE) != 0;
   }
 
-  private File coverageDirectory() throws IOException {
-    File filesDirectory = context.getFilesDir();
-    if (filesDirectory == null) {
-      throw new IOException("找不到 App 的沙箱文件目录。");
-    }
-    return new File(filesDirectory, "native-coverage");
-  }
-
-  private static String readRequestFile(File request) throws IOException {
-    FileInputStream input;
+  private void acceptRequests(LocalServerSocket listener) {
+    IOException failure = null;
     try {
-      input = new FileInputStream(request);
-    } catch (FileNotFoundException error) {
-      if (!request.exists()) {
-        return "";
-      }
-      throw error;
-    }
-
-    try (BufferedReader reader =
-        new BufferedReader(new InputStreamReader(input, StandardCharsets.UTF_8))) {
-      StringBuilder json = new StringBuilder();
-      char[] buffer = new char[4096];
-      int count;
-      while ((count = reader.read(buffer)) != -1) {
-        json.append(buffer, 0, count);
-      }
-      return json.toString();
-    }
-  }
-
-  private void writeCoverageFile(String name, String json, Promise promise) {
-    IO.execute(
-        () -> {
-          try {
-            writeAtomically(coverageDirectory(), name, json);
-            promise.resolve(true);
-          } catch (IOException | ErrnoException | SecurityException error) {
-            promise.reject("E_NATIVE_COVERAGE_IO", "无法写入覆盖率文件。", error);
+      while (true) {
+        LocalSocket connection = listener.accept();
+        boolean retained = false;
+        try {
+          if (!isAdbPeer(connection)) {
+            continue;
           }
-        });
-  }
-
-  private static void writeAtomically(File directory, String name, String json)
-      throws IOException, ErrnoException {
-    if (!directory.mkdirs() && !directory.isDirectory()) {
-      throw new IOException("无法创建覆盖率目录。");
-    }
-
-    File temporary = File.createTempFile(".coverage-", ".tmp", directory);
-    try {
-      try (FileOutputStream stream = new FileOutputStream(temporary);
-          OutputStreamWriter writer = new OutputStreamWriter(stream, StandardCharsets.UTF_8)) {
-        writer.write(json);
-        writer.flush();
-        stream.getFD().sync();
+          synchronized (lock) {
+            if (server != listener) {
+              return;
+            }
+            // 每次只保留一个请求；连接本身即为请求，不读取客户端内容。
+            if (activeRequest == null) {
+              Request request = new Request(connection);
+              request.timeout = timeouts.schedule(
+                  () -> expireRequest(request), REQUEST_TIMEOUT_SECONDS, TimeUnit.SECONDS);
+              activeRequest = request;
+              retained = true;
+            }
+          }
+        } finally {
+          if (!retained) {
+            closeConnection(connection);
+          }
+        }
       }
-      // 同目录 rename 原子替换目标，宿主只会读到完整文件。
-      Os.rename(temporary.getAbsolutePath(), new File(directory, name).getAbsolutePath());
+    } catch (IOException error) {
+      failure = error;
     } finally {
-      temporary.delete();
+      synchronized (lock) {
+        if (server == listener) {
+          stopServerLocked();
+          if (failure != null) {
+            Log.w(TAG, "覆盖率监听已停止。", failure);
+          }
+        }
+      }
+    }
+  }
+
+  private static boolean isAdbPeer(LocalSocket connection) {
+    // 抽象套接字不受文件权限保护；只接受 adbd 的 shell 或 root 身份。
+    try {
+      Credentials peer = connection.getPeerCredentials();
+      return peer != null && (peer.getUid() == SHELL_UID || peer.getUid() == ROOT_UID);
+    } catch (IOException error) {
+      return false;
+    }
+  }
+
+  private void sendResponse(Request request, String json, Promise promise) {
+    boolean written = false;
+    boolean completed;
+    try {
+      request.connection.getOutputStream().write(json.getBytes(StandardCharsets.UTF_8));
+      written = true;
+    } catch (IOException error) {
+      // 宿主可能已断开，或者超时清理已关闭连接。
+    } finally {
+      synchronized (lock) {
+        completed = activeRequest == request;
+        if (completed) {
+          closeActiveRequestLocked();
+        }
+      }
+    }
+    promise.resolve(written && completed);
+  }
+
+  private void expireRequest(Request request) {
+    synchronized (lock) {
+      if (activeRequest == request) {
+        closeActiveRequestLocked();
+      }
+    }
+  }
+
+  private void stopServerLocked() {
+    if (server != null) {
+      closeListener(server);
+      server = null;
+    }
+    closeActiveRequestLocked();
+  }
+
+  private void closeActiveRequestLocked() {
+    Request request = activeRequest;
+    if (request != null) {
+      activeRequest = null;
+      request.timeout.cancel(false);
+      closeConnection(request.connection);
+    }
+  }
+
+  private static void closeListener(LocalServerSocket listener) {
+    try {
+      // 先唤醒另一线程上阻塞的 accept，再释放监听地址。
+      Os.shutdown(listener.getFileDescriptor(), OsConstants.SHUT_RDWR);
+    } catch (ErrnoException ignored) {
+    }
+    try {
+      listener.close();
+    } catch (IOException ignored) {
+    }
+  }
+
+  private static void closeConnection(LocalSocket connection) {
+    try {
+      // 宿主以 EOF 判定响应结束；超时或重载时也能中断阻塞中的写入。
+      connection.shutdownOutput();
+    } catch (IOException ignored) {
+    }
+    try {
+      connection.close();
+    } catch (IOException ignored) {
     }
   }
 }

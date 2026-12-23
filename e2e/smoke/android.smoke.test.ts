@@ -7,7 +7,7 @@ import { AndroidDevice, getConnectedDevices } from "@midscene/android";
 import { afterEach, beforeEach, expect, test } from "vitest";
 
 import { ANDROID_APP_ID, ANDROID_LAUNCH_TARGET } from "./constants";
-import { flushNativeCoverage } from "./native-coverage";
+import { captureNativeCoverage } from "./native-coverage";
 import {
   HOME_TITLE,
   textFromAccessibilityXml,
@@ -28,12 +28,12 @@ beforeEach(async () => {
   await device.connect();
 });
 
-afterEach(async () => {
+afterEach(async ({ task }) => {
   const current = device;
   device = undefined;
   if (!current) return;
   try {
-    await flushNativeCoverage("android", udid, ANDROID_APP_ID);
+    await captureNativeCoverage("android", udid, ANDROID_APP_ID, task.name);
   } finally {
     try {
       await current.terminate(ANDROID_APP_ID);

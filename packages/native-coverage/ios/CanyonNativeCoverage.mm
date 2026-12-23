@@ -1,55 +1,63 @@
 #import <CanyonNativeCoverageSpec/CanyonNativeCoverageSpec.h>
 #import <Foundation/Foundation.h>
+#import <React/RCTInvalidating.h>
 #import <TargetConditionals.h>
 
-@interface CanyonNativeCoverage : NSObject <NativeCanyonNativeCoverageSpec>
+#if TARGET_OS_SIMULATOR
+#import <dispatch/dispatch.h>
+#import <errno.h>
+#import <fcntl.h>
+#import <netinet/in.h>
+#import <sys/socket.h>
+#import <unistd.h>
+#endif
+
+@interface CanyonNativeCoverage : NSObject <NativeCanyonNativeCoverageSpec, RCTInvalidating>
 @end
 
 #if TARGET_OS_SIMULATOR
-static NSURL *CoverageDirectory(void)
+static BOOL IsCoverageEnabled(void)
 {
-  NSURL *applicationSupport = [NSFileManager.defaultManager URLsForDirectory:NSApplicationSupportDirectory
-                                                                   inDomains:NSUserDomainMask].firstObject;
-  return [applicationSupport URLByAppendingPathComponent:@"native-coverage" isDirectory:YES];
+  return [NSBundle.mainBundle.bundleIdentifier hasSuffix:@".coverage"];
 }
 
-static BOOL IsSnapshotFilename(NSString *name)
+static int OpenCoverageListener(void)
 {
-  if (name.length == 0) {
-    return NO;
-  }
-  NSString *pattern = @"\\A(?:[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}|checkpoint-[a-z0-9-]{8,80})\\.json\\z";
-  return [name rangeOfString:pattern options:NSRegularExpressionSearch].location != NSNotFound;
-}
-
-static void WriteCoverageFile(NSString *name, NSString *json, RCTPromiseResolveBlock resolve, RCTPromiseRejectBlock reject)
-{
-  NSURL *directory = CoverageDirectory();
-  if (directory == nil) {
-    reject(@"E_NATIVE_COVERAGE_IO", @"找不到 App 的 Application Support 目录。", nil);
-    return;
+  int listener = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+  if (listener < 0) {
+    return -1;
   }
 
-  NSError *error = nil;
-  if (![NSFileManager.defaultManager createDirectoryAtURL:directory
-                              withIntermediateDirectories:YES
-                                               attributes:nil
-                                                    error:&error]) {
-    reject(@"E_NATIVE_COVERAGE_IO", @"无法创建覆盖率目录。", error);
-    return;
-  }
+  struct sockaddr_in address = {};
+  address.sin_len = sizeof(address);
+  address.sin_family = AF_INET;
+  address.sin_port = htons(18687);
+  address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
 
-  // 宿主只读取最终文件名，原子替换可避免读取到尚未写完的快照。
-  NSURL *destination = [directory URLByAppendingPathComponent:name isDirectory:NO];
-  if (![json writeToURL:destination atomically:YES encoding:NSUTF8StringEncoding error:&error]) {
-    reject(@"E_NATIVE_COVERAGE_IO", @"无法写入覆盖率文件。", error);
-    return;
+  int reuseAddress = 1;
+  if (setsockopt(listener, SOL_SOCKET, SO_REUSEADDR, &reuseAddress, sizeof(reuseAddress)) < 0 ||
+      fcntl(listener, F_SETFL, O_NONBLOCK) < 0 ||
+      bind(listener, (const struct sockaddr *)&address, sizeof(address)) < 0 || listen(listener, 1) < 0) {
+    int errorCode = errno;
+    close(listener);
+    errno = errorCode;
+    return -1;
   }
-  resolve(@YES);
+  return listener;
 }
 #endif
 
-@implementation CanyonNativeCoverage
+@implementation CanyonNativeCoverage {
+#if TARGET_OS_SIMULATOR
+  int _listener;
+  dispatch_source_t _acceptTimer;
+  dispatch_io_t _requestChannel;
+  NSString *_requestId;
+  RCTPromiseResolveBlock _responseResolve;
+  BOOL _requestDelivered;
+  BOOL _invalidated;
+#endif
+}
 
 RCT_EXPORT_MODULE(CanyonNativeCoverage)
 
@@ -59,6 +67,14 @@ RCT_EXPORT_MODULE(CanyonNativeCoverage)
 }
 
 #if TARGET_OS_SIMULATOR
+- (instancetype)init
+{
+  if ((self = [super init])) {
+    _listener = -1;
+  }
+  return self;
+}
+
 - (dispatch_queue_t)methodQueue
 {
   static dispatch_queue_t queue;
@@ -68,57 +84,156 @@ RCT_EXPORT_MODULE(CanyonNativeCoverage)
   });
   return queue;
 }
+
+- (void)closeRequest:(BOOL)success
+{
+  if (_requestChannel != nil) {
+    dispatch_io_close(_requestChannel, success ? 0 : DISPATCH_IO_STOP);
+    _requestChannel = nil;
+  }
+  _requestId = nil;
+  _requestDelivered = NO;
+  RCTPromiseResolveBlock resolve = _responseResolve;
+  _responseResolve = nil;
+  if (resolve != nil && !_invalidated) {
+    resolve(@(success));
+  }
+}
+
+- (void)completeRequest:(NSString *)requestId success:(BOOL)success
+{
+  if ([_requestId isEqualToString:requestId]) {
+    [self closeRequest:success];
+  }
+}
+
+- (void)acceptRequest
+{
+  if (_listener < 0) {
+    return;
+  }
+  int client = accept(_listener, nullptr, nullptr);
+  if (client < 0) {
+    return;
+  }
+
+  // 每次只保留一个请求；宿主提前断开时，写入失败不会给进程发送 SIGPIPE。
+  int noSigPipe = 1;
+  if (_requestChannel != nil || setsockopt(client, SOL_SOCKET, SO_NOSIGPIPE, &noSigPipe, sizeof(noSigPipe)) < 0) {
+    close(client);
+    return;
+  }
+  dispatch_queue_t queue = [self methodQueue];
+  _requestChannel = dispatch_io_create(DISPATCH_IO_STREAM, client, queue, ^(int error) {
+    close(client);
+  });
+  _requestId = [NSUUID UUID].UUIDString.lowercaseString;
+  NSString *requestId = _requestId;
+  __weak CanyonNativeCoverage *weakSelf = self;
+  dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 12 * NSEC_PER_SEC), queue, ^{
+    [weakSelf completeRequest:requestId success:NO];
+  });
+}
+
+- (void)dealloc
+{
+  if (_acceptTimer != nil) {
+    dispatch_source_cancel(_acceptTimer);
+  }
+  if (_listener >= 0) {
+    close(_listener);
+  }
+  if (_requestChannel != nil) {
+    dispatch_io_close(_requestChannel, DISPATCH_IO_STOP);
+  }
+}
 #endif
+
+- (void)invalidate
+{
+#if TARGET_OS_SIMULATOR
+  _invalidated = YES;
+  if (_acceptTimer != nil) {
+    dispatch_source_cancel(_acceptTimer);
+    _acceptTimer = nil;
+  }
+  if (_listener >= 0) {
+    close(_listener);
+    _listener = -1;
+  }
+  [self closeRequest:NO];
+#endif
+}
+
+- (void)start:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject
+{
+#if TARGET_OS_SIMULATOR
+  if (!_invalidated && IsCoverageEnabled()) {
+    if (_listener < 0) {
+      _listener = OpenCoverageListener();
+      if (_listener < 0) {
+        NSError *error = [NSError errorWithDomain:NSPOSIXErrorDomain code:errno userInfo:nil];
+        reject(@"E_NATIVE_COVERAGE_IO", @"无法监听覆盖率端口 127.0.0.1:18687。", error);
+        return;
+      }
+
+      // 定时尝试非阻塞 accept；失效时可立即关闭监听描述符，让新运行时重新绑定端口。
+      _acceptTimer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, [self methodQueue]);
+      __weak CanyonNativeCoverage *weakSelf = self;
+      dispatch_source_set_event_handler(_acceptTimer, ^{
+        [weakSelf acceptRequest];
+      });
+      dispatch_source_set_timer(_acceptTimer, DISPATCH_TIME_NOW, 100 * NSEC_PER_MSEC, 20 * NSEC_PER_MSEC);
+      dispatch_resume(_acceptTimer);
+    }
+    resolve(@YES);
+    return;
+  }
+#endif
+  resolve(@NO);
+}
 
 - (void)readRequest:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject
 {
 #if TARGET_OS_SIMULATOR
-  NSURL *directory = CoverageDirectory();
-  if (directory == nil) {
-    reject(@"E_NATIVE_COVERAGE_IO", @"找不到 App 的 Application Support 目录。", nil);
+  if (_requestId != nil && !_requestDelivered) {
+    _requestDelivered = YES;
+    resolve(_requestId);
     return;
   }
-
-  NSURL *request = [directory URLByAppendingPathComponent:@"request.json" isDirectory:NO];
-  NSError *error = nil;
-  NSString *json = [[NSString alloc] initWithContentsOfURL:request encoding:NSUTF8StringEncoding error:&error];
-  if (json != nil) {
-    resolve(json);
-  } else if ([error.domain isEqualToString:NSCocoaErrorDomain] &&
-             (error.code == NSFileNoSuchFileError || error.code == NSFileReadNoSuchFileError)) {
-    resolve(@"");
-  } else {
-    reject(@"E_NATIVE_COVERAGE_IO", @"无法读取覆盖率请求。", error);
-  }
-#else
-  // 真机没有 simctl 沙箱传输，直接禁用文件操作。
+#endif
   resolve(@"");
-#endif
 }
 
-- (void)writeReady:(NSString *)json resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject
+- (void)respond:(NSString *)requestId
+           json:(NSString *)json
+        resolve:(RCTPromiseResolveBlock)resolve
+         reject:(RCTPromiseRejectBlock)reject
 {
 #if TARGET_OS_SIMULATOR
-  WriteCoverageFile(@"ready.json", json, resolve, reject);
-#else
-  resolve(@NO);
-#endif
-}
-
-- (void)writeSnapshot:(NSString *)name
-                 json:(NSString *)json
-              resolve:(RCTPromiseResolveBlock)resolve
-               reject:(RCTPromiseRejectBlock)reject
-{
-#if TARGET_OS_SIMULATOR
-  if (!IsSnapshotFilename(name)) {
-    reject(@"E_NATIVE_COVERAGE_FILENAME", @"覆盖率快照文件名无效。", nil);
+  if (_requestDelivered && _responseResolve == nil && [_requestId isEqualToString:requestId]) {
+    NSData *data = [json dataUsingEncoding:NSUTF8StringEncoding];
+    if (data.length == 0) {
+      [self closeRequest:NO];
+      resolve(@NO);
+      return;
+    }
+    _responseResolve = [resolve copy];
+    dispatch_queue_t queue = [self methodQueue];
+    // 保留 UTF-8 缓冲区到异步写入结束，关闭连接后宿主通过 EOF 确认消息边界。
+    dispatch_data_t bytes = dispatch_data_create(data.bytes, data.length, queue, ^{
+      (void)data;
+    });
+    __weak CanyonNativeCoverage *weakSelf = self;
+    dispatch_io_write(_requestChannel, 0, bytes, queue, ^(bool done, dispatch_data_t remaining, int error) {
+      if (done) {
+        [weakSelf completeRequest:requestId success:error == 0];
+      }
+    });
     return;
   }
-  WriteCoverageFile(name, json, resolve, reject);
-#else
-  resolve(@NO);
 #endif
+  resolve(@NO);
 }
 
 - (std::shared_ptr<facebook::react::TurboModule>)getTurboModule:

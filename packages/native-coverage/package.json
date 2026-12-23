@@ -8,7 +8,6 @@
   "type": "module",
   "exports": {
     "./register": "./src/register.js",
-    "./babel": "./babel.cjs",
     "./collector": "./src/collector.mjs"
   },
   "peerDependencies": {

@@ -6,7 +6,6 @@ export default {
     "react-native-worklets/plugin",
     ...(nativeCoverage
       ? [
-          ["@canyonjs/native-coverage/babel", { buildId: process.env.NATIVE_COVERAGE_BUILD_ID }],
           [
             "istanbul",
             {
@@ -14,7 +13,6 @@ export default {
               exclude: ["**/*.d.ts", "**/*.test.*", "**/*.spec.*"],
             },
           ],
-          ["@canyonjs", { ci: true, buildTarget: `rn-${process.env.NATIVE_COVERAGE_PLATFORM}` }],
         ]
       : []),
   ],

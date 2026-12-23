@@ -1,4 +1,3 @@
-import { appendFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -53,22 +52,4 @@ const withAlias: MetroConfig = {
   },
 };
 
-const modulesFile = process.env.NATIVE_COVERAGE_MODULES_FILE;
-const previousFilter = merged.serializer.processModuleFilter;
-const coverageConfig: MetroConfig =
-  process.env.NATIVE_COVERAGE === "1" && modulesFile
-    ? {
-        cacheVersion: `native-coverage-${process.env.NATIVE_COVERAGE_BUILD_ID}`,
-        serializer: {
-          processModuleFilter(module) {
-            const included = previousFilter(module);
-            if (included && path.relative(projectRoot, module.path).startsWith(`src${path.sep}`)) {
-              appendFileSync(modulesFile, `${JSON.stringify(module.path)}\n`);
-            }
-            return included;
-          },
-        },
-      }
-    : {};
-
-export default mergeConfig(merged, withAlias, coverageConfig);
+export default mergeConfig(merged, withAlias);

@@ -101,10 +101,9 @@ jobs:
         run: |
           start=$(date +%s)
           pnpm coverage:build:android
-          manifest=$(<build/native-coverage/android/latest-manifest.txt)
           {
-            echo "NATIVE_COVERAGE_MANIFEST=$manifest"
-            echo "ANDROID_APK_PATH=$(dirname "$manifest")/app-coverage.apk"
+            echo "NATIVE_COVERAGE_OUTPUT=$GITHUB_WORKSPACE/build/native-coverage/raw"
+            echo "ANDROID_APK_PATH=$GITHUB_WORKSPACE/android/app/build/outputs/apk/coverage/app-coverage.apk"
             echo "ANDROID_APP_ID=com.yourorgname.app.coverage"
             echo "gradle_assemble_s=$(( $(date +%s) - start ))"
           } >> "$GITHUB_ENV"
@@ -146,23 +145,13 @@ jobs:
             bash e2e/scripts/run-android-smoke.sh;
             echo "smoke_script_s=$(( $(date +%s) - start ))" >> "$GITHUB_ENV"'
 
-      - name: 生成 Android 覆盖率报告
-        if: inputs.native_coverage
-        run: |
-          pnpm coverage:test
-          pnpm coverage:native report --manifest "$NATIVE_COVERAGE_MANIFEST" \
-            --input build/native-coverage/raw --output build/native-coverage/report
-
-      - name: 归档 Android 覆盖率产物
+      - name: 归档 Android 原始覆盖率快照
         if: ${{ always() && inputs.native_coverage }}
         uses: actions/upload-artifact@v4
         with:
           name: android-native-js-coverage
-          path: |
-            build/native-coverage/android/nc-*/manifest.json
-            build/native-coverage/android/nc-*/baseline.json
-            build/native-coverage/raw/*.json
-            build/native-coverage/report/coverage-final.json
+          path: build/native-coverage/raw/*.json
+          if-no-files-found: error
 
       - name: 写入耗时摘要
         if: always()

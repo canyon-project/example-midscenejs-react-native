@@ -1,217 +1,138 @@
 import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { mkdir, readFile, readdir, rename, rm, writeFile } from "node:fs/promises";
-import { dirname, join } from "node:path";
+import { mkdir, rename, rm, writeFile } from "node:fs/promises";
+import { createConnection } from "node:net";
+import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { promisify } from "node:util";
 
 const exec = promisify(execFile);
-const schemaVersion = 1;
-const directory = "native-coverage";
-const quote = (s) => `'${s.replaceAll("'", "'\\''")}'`;
-const fileNamePattern =
-  /^(ready|request|[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}|checkpoint-[a-z0-9-]{8,80})\.json$/;
-const runtimeIdPattern = /^[a-z0-9-]{8,80}$/;
+const maxBytes = 32 * 1024 * 1024;
+const iosPort = 18687;
 
 async function run(program, args) {
-  const { stdout } = await exec(program, args, {
-    encoding: "utf8",
-    timeout: 10000,
-    maxBuffer: 32 * 1024 * 1024,
-  });
-  return stdout;
+  const { stdout } = await exec(program, args, { encoding: "utf8", timeout: 10000 });
+  return stdout.trim();
 }
 
-async function readOptional(path) {
-  try {
-    return await readFile(path, "utf8");
-  } catch (error) {
-    if (error.code !== "ENOENT") throw error;
-    return "";
-  }
-}
-
-async function writeAtomic(path, contents) {
+async function writeAtomic(path, data) {
   const temporary = `${path}.${randomUUID()}.tmp`;
   try {
-    await writeFile(temporary, contents, { flag: "wx" });
+    await writeFile(temporary, JSON.stringify(data), { flag: "wx" });
     await rename(temporary, path);
   } finally {
     await rm(temporary, { force: true });
   }
 }
 
-export async function createTransport({ platform, device, app }) {
-  if (
-    !device ||
-    !/^[A-Za-z0-9.:-]+$/.test(device) ||
-    !/^[A-Za-z0-9_]+(?:[.-][A-Za-z0-9_]+)+$/.test(app)
-  ) {
-    throw new Error("请提供有效的设备序列号或 UDID，以及应用 ID");
+function readSocket(port, timeout) {
+  return new Promise((resolve, reject) => {
+    const socket = createConnection({ host: "127.0.0.1", port });
+    const chunks = [];
+    let received = 0;
+    const timer = setTimeout(() => socket.destroy(new Error("等待原生覆盖率响应超时")), timeout);
+    socket.on("data", (chunk) => {
+      received += chunk.length;
+      if (received > maxBytes) {
+        socket.destroy(new Error("原生覆盖率响应超过大小限制"));
+        return;
+      }
+      chunks.push(chunk);
+    });
+    socket.on("end", () => resolve(Buffer.concat(chunks).toString("utf8")));
+    socket.on("error", reject);
+    socket.on("close", () => clearTimeout(timer));
+  });
+}
+
+async function readWhenReady(port, timeout) {
+  const deadline = Date.now() + timeout;
+  while (true) {
+    try {
+      const raw = await readSocket(port, Math.max(1, deadline - Date.now()));
+      if (raw) return JSON.parse(raw);
+    } catch (error) {
+      if (!["ECONNREFUSED", "ECONNRESET"].includes(error.code)) throw error;
+    }
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) throw new Error("原生覆盖率接口未就绪；请启动同批覆盖率测试包");
+    await sleep(Math.min(200, remaining));
   }
-  const checked = (name) => {
-    if (!fileNamePattern.test(name)) throw new Error("无效的覆盖率文件名");
-    return name;
-  };
+}
+
+async function requestFromDevice({ platform, device, app, timeout }) {
+  if (
+    !/^[A-Za-z0-9.:-]+$/.test(device ?? "") ||
+    !/^[A-Za-z0-9_]+(?:[.-][A-Za-z0-9_]+)*\.coverage$/.test(app)
+  ) {
+    throw new Error("请提供有效的设备 ID 和覆盖率测试包应用 ID");
+  }
   if (platform === "android") {
-    const invoke = (command) =>
-      run("adb", ["-s", device, "shell", "-T", `run-as ${quote(app)} sh -c ${quote(command)}`]);
-    return {
-      read(name) {
-        const file = `files/${directory}/${checked(name)}`;
-        return invoke(`if [ -f ${quote(file)} ]; then cat ${quote(file)}; fi`);
-      },
-      async request(json) {
-        const dir = `files/${directory}`;
-        const temp = `${dir}/request-${randomUUID()}.tmp`;
-        await invoke(
-          `mkdir -p ${dir} && printf '%s' ${quote(json)} > ${temp} && mv ${temp} ${dir}/request.json`,
-        );
-      },
-    };
+    const adb = (...args) => run("adb", ["-s", device, ...args]);
+    const port = Number(
+      await adb("forward", "tcp:0", `localabstract:canyon-native-coverage-${app}`),
+    );
+    if (!Number.isInteger(port) || port < 1 || port > 65535)
+      throw new Error("ADB 未返回有效的转发端口");
+    try {
+      return await readWhenReady(port, timeout);
+    } finally {
+      await adb("forward", "--remove", `tcp:${port}`);
+    }
   }
   if (platform === "ios") {
-    if (!/^[0-9A-Fa-f-]{36}$/.test(device)) throw new Error("iOS 只支持指定 UDID 的模拟器");
-    const container = (
-      await run("xcrun", ["simctl", "get_app_container", device, app, "data"])
-    ).trim();
-    if (!container.startsWith("/")) throw new Error("无法定位 iOS 模拟器应用容器");
-    const dir = join(container, "Library", "Application Support", directory);
-    return {
-      read: (name) => readOptional(join(dir, checked(name))),
-      async request(json) {
-        await mkdir(dir, { recursive: true });
-        await writeAtomic(join(dir, "request.json"), json);
-      },
-    };
+    if (!/^[0-9A-Fa-f]{8}(?:-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}$/.test(device)) {
+      throw new Error("iOS 只支持指定 UDID 的模拟器");
+    }
+    const listing = JSON.parse(await run("xcrun", ["simctl", "list", "devices", "booted", "-j"]));
+    const booted = Object.values(listing.devices)
+      .flat()
+      .filter(({ state }) => state === "Booted");
+    if (booted.length !== 1 || booted[0].udid.toLowerCase() !== device.toLowerCase()) {
+      throw new Error("iOS 覆盖率使用宿主 loopback；请只启动目标模拟器");
+    }
+    await run("xcrun", ["simctl", "get_app_container", device, app, "app"]);
+    return readWhenReady(iosPort, timeout);
   }
   throw new Error("只支持 android 和 ios");
 }
 
-export async function readManifest(path) {
-  const manifest = JSON.parse(await readFile(path, "utf8"));
-  if (manifest.schemaVersion !== schemaVersion || !/^nc-[a-z0-9-]+$/.test(manifest.buildId)) {
-    throw new Error("无效的覆盖率构建清单");
+function assertCoverage(coverage) {
+  if (!coverage || typeof coverage !== "object" || Array.isArray(coverage)) {
+    throw new Error("App 未返回有效的 JS 覆盖率；请确认业务代码已插桩并执行");
   }
-  return manifest;
-}
-
-function assertIdentity(value, buildId, runtimeId) {
+  const files = Object.values(coverage);
   if (
-    value?.schemaVersion !== schemaVersion ||
-    value.buildId !== buildId ||
-    !runtimeIdPattern.test(value.runtimeId ?? "") ||
-    (runtimeId && value.runtimeId !== runtimeId)
-  ) {
-    throw new Error("快照/运行时与构建清单不匹配；请安装对应的测试包");
-  }
-}
-
-export async function collect(
-  { manifest, platform, app, device, output, timeout = 12000, kind = "flush" },
-  transport,
-) {
-  const target = app ?? manifest.app;
-  if (platform !== manifest.platform || target !== manifest.app)
-    throw new Error("目标平台或应用 ID 与构建清单不匹配");
-  const adapter = transport ?? (await createTransport({ platform, device, app: target }));
-  const start = Date.now();
-  const ready = await adapter.read("ready.json");
-  if (!ready) throw new Error("App 尚未发布覆盖率 READY；请先运行同批测试包");
-  const identity = JSON.parse(ready);
-  assertIdentity(identity, manifest.buildId);
-  const { runtimeId } = identity;
-  const requestId = kind === "flush" ? randomUUID() : undefined;
-  if (requestId) await adapter.request(JSON.stringify({ ...identity, requestId }));
-  const name = requestId ? `${requestId}.json` : `checkpoint-${runtimeId}.json`;
-  do {
-    const raw = await adapter.read(name);
-    if (raw) {
-      const snapshot = JSON.parse(raw);
-      assertIdentity(snapshot, manifest.buildId, runtimeId);
-      if (
-        snapshot.kind !== kind ||
-        snapshot.requestId !== requestId ||
-        !Number.isSafeInteger(snapshot.seq) ||
-        snapshot.seq < 1 ||
-        !snapshot.coverage ||
-        Object.keys(snapshot.coverage).length === 0
-      ) {
-        throw new Error("无效的原生覆盖率快照");
-      }
-      await mkdir(output, { recursive: true });
-      const path = join(output, `${manifest.buildId}-${runtimeId}-${snapshot.seq}-${kind}.json`);
-      await writeAtomic(path, raw);
-      return { path, snapshot };
-    }
-    if (!requestId) break;
-    await sleep(200);
-  } while (Date.now() - start < timeout);
-  throw new Error(
-    requestId
-      ? "等待覆盖率快照超时；请确认 App 前台运行且业务代码已插桩"
-      : "没有已保存的覆盖率 checkpoint",
-  );
-}
-
-function addHits(base, hits) {
-  if (!hits || Object.keys(base).length !== Object.keys(hits).length)
-    throw new Error("计数器布局与基线不匹配");
-  for (const key of Object.keys(base)) {
-    if (!Object.hasOwn(hits, key)) throw new Error("计数器布局与基线不匹配");
-    if (Array.isArray(base[key])) {
-      if (!Array.isArray(hits[key]) || base[key].length !== hits[key].length)
-        throw new Error("分支布局与基线不匹配");
-      addHits(base[key], hits[key]);
-    } else {
-      if (!Number.isSafeInteger(hits[key]) || hits[key] < 0) throw new Error("无效的计数器值");
-      base[key] += hits[key];
-    }
-  }
-}
-
-export function mergeSnapshots(manifest, baseline, snapshots) {
-  const latest = new Map();
-  for (const snapshot of snapshots) {
-    assertIdentity(snapshot, manifest.buildId);
-    if (
-      !Number.isSafeInteger(snapshot.seq) ||
-      snapshot.seq < 1 ||
-      !["flush", "checkpoint"].includes(snapshot.kind) ||
-      !snapshot.coverage ||
-      Object.keys(snapshot.coverage).length === 0
+    files.length === 0 ||
+    files.some(
+      (file) =>
+        !file?.path ||
+        !file.s ||
+        !file.f ||
+        !file.b ||
+        !file.statementMap ||
+        !file.fnMap ||
+        !file.branchMap,
     )
-      throw new Error("无效的快照");
-    if ((latest.get(snapshot.runtimeId)?.seq ?? 0) < snapshot.seq)
-      latest.set(snapshot.runtimeId, snapshot);
+  ) {
+    throw new Error("App 未返回完整的 Istanbul 覆盖率；请确认已安装对应的测试包");
   }
-  if (!latest.size) throw new Error("没有可合并的覆盖率快照");
-  const coverage = structuredClone(baseline);
-  for (const snapshot of latest.values()) {
-    for (const [path, hits] of Object.entries(snapshot.coverage)) {
-      if (!Object.hasOwn(coverage, path) || coverage[path].buildHash !== hits.buildHash)
-        throw new Error(`快照文件与基线不匹配：${path}`);
-      for (const counter of ["s", "f", "b"]) addHits(coverage[path][counter], hits[counter]);
-    }
-  }
-  const incomplete = [...latest.values()]
-    .filter(({ kind }) => kind === "checkpoint")
-    .map(({ runtimeId }) => runtimeId);
-  return { coverage, incomplete };
 }
 
-export async function report({ manifestPath, input, output }) {
-  const manifest = await readManifest(manifestPath);
-  const baseline = JSON.parse(await readFile(join(dirname(manifestPath), "baseline.json"), "utf8"));
-  const names = (await readdir(input)).filter(
-    (name) => name.startsWith(`${manifest.buildId}-`) && name.endsWith(".json"),
-  );
-  const snapshots = await Promise.all(
-    names.map(async (name) => JSON.parse(await readFile(join(input, name), "utf8"))),
-  );
-  const { coverage, incomplete } = mergeSnapshots(manifest, baseline, snapshots);
+export async function requestCoverage(
+  { platform, app, device, timeout = 12000 },
+  request = requestFromDevice,
+) {
+  const coverage = await request({ platform, device, app, timeout });
+  assertCoverage(coverage);
+  return coverage;
+}
+
+export async function saveCoverage(output, coverage, label = "snapshot") {
+  assertCoverage(coverage);
   await mkdir(output, { recursive: true });
-  const path = join(output, "coverage-final.json");
-  await writeAtomic(path, JSON.stringify(coverage));
-  return { path, incomplete };
+  const name = label.replace(/[^\p{L}\p{N}._-]+/gu, "-").slice(0, 40) || "snapshot";
+  const path = join(output, `coverage-${Date.now()}-${name}-${randomUUID()}.json`);
+  await writeAtomic(path, coverage);
+  return path;
 }

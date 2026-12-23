@@ -5,7 +5,7 @@ package = JSON.parse(File.read(File.join(__dir__, 'package.json')))
 Pod::Spec.new do |s|
   s.name = 'CanyonNativeCoverage'
   s.version = package.fetch('version')
-  s.summary = 'React Native JavaScript 覆盖率的 iOS 模拟器文件传输模块'
+  s.summary = '向 runner 暴露 React Native JavaScript 覆盖率的 iOS 模拟器模块'
   s.homepage = 'https://github.com/canyon-project/example-midscenejs-react-native'
   s.license = { :type => 'UNLICENSED', :text => '本地私有包，未授权分发。' }
   s.author = 'Canyon Project'
