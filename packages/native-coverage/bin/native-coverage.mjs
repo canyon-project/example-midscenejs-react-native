@@ -16,12 +16,11 @@ try {
   });
   if (values.help) {
     console.log(
-      "用法：native-coverage --platform android|ios --device <序列号或 UDID> --app <应用 ID> --output <目录> [--label <采集点>]",
+      "用法：native-coverage --platform android|ios --device <序列号或 UDID> --app <应用 ID> [--output <目录，默认 .canyon_output>] [--label <采集点>]",
     );
   } else {
-    const { platform, device, app, output, label } = values;
-    if (!platform || !device || !app || !output)
-      throw new Error("需要 --platform、--device、--app 和 --output");
+    const { platform, device, app, output = ".canyon_output", label } = values;
+    if (!platform || !device || !app) throw new Error("需要 --platform、--device 和 --app");
     const coverage = await requestCoverage({ platform, device, app });
     console.log(await saveCoverage(output, coverage, label));
   }

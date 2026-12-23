@@ -17,7 +17,8 @@
     "fmt:check": "oxfmt --check",
     "lint": "oxlint",
     "typecheck": "tsc --noEmit",
-    "prepare": "simple-git-hooks"
+    "prepare": "simple-git-hooks",
+    "gen-coverage-report": "nyc report --reporter=html --reporter=text-summary --temp-dir=./.canyon_output"
   },
   "dependencies": {
     "@canyonjs/native-coverage": "link:packages/native-coverage",
@@ -56,6 +57,7 @@
     "@types/react": "^19.2.0",
     "babel-plugin-istanbul": "^8.0.0",
     "lint-staged": "^17.6.0",
+    "nyc": "^18.0.0",
     "oxfmt": "^0.82.0",
     "oxlint": "^1.97.0",
     "simple-git-hooks": "^2.14.0",

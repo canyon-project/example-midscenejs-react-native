@@ -25,6 +25,7 @@ jobs:
     timeout-minutes: 60
     env:
       CI: "true"
+      COLLECT_NATIVE_COVERAGE: ${{ github.event_name == 'pull_request' || inputs.native_coverage == true }}
       ANDROID_APP_ID: com.yourorgname.app
       # 只编模拟器 ABI，缩短 CI 构建时间
       ORG_GRADLE_PROJECT_reactNativeArchitectures: x86_64
@@ -87,7 +88,7 @@ jobs:
           key: avd-${{ runner.os }}-${{ env.AVD_API_LEVEL }}-${{ env.AVD_TARGET }}-${{ env.AVD_ARCH }}-${{ env.AVD_PROFILE }}-v1
 
       - name: 构建 Release APK（x86_64）
-        if: ${{ !inputs.native_coverage }}
+        if: env.COLLECT_NATIVE_COVERAGE != 'true'
         working-directory: android
         timeout-minutes: 35
         run: |
@@ -96,13 +97,13 @@ jobs:
           echo "gradle_assemble_s=$(( $(date +%s) - start ))" >> "$GITHUB_ENV"
 
       - name: 构建 Android 覆盖率测试包
-        if: inputs.native_coverage
+        if: env.COLLECT_NATIVE_COVERAGE == 'true'
         timeout-minutes: 35
         run: |
           start=$(date +%s)
           pnpm coverage:build:android
           {
-            echo "NATIVE_COVERAGE_OUTPUT=$GITHUB_WORKSPACE/build/native-coverage/raw"
+            echo "NATIVE_COVERAGE_OUTPUT=$GITHUB_WORKSPACE/.canyon_output"
             echo "ANDROID_APK_PATH=$GITHUB_WORKSPACE/build/native-coverage/android/outputs/apk/release/app-release.apk"
             echo "gradle_assemble_s=$(( $(date +%s) - start ))"
           } >> "$GITHUB_ENV"
@@ -123,6 +124,7 @@ jobs:
           script: echo "已生成用于缓存的 AVD 快照。"
 
       - name: 在模拟器上跑冒烟
+        id: smoke
         uses: reactivecircus/android-emulator-runner@v2
         with:
           api-level: ${{ env.AVD_API_LEVEL }}
@@ -144,12 +146,27 @@ jobs:
             bash e2e/scripts/run-android-smoke.sh;
             echo "smoke_script_s=$(( $(date +%s) - start ))" >> "$GITHUB_ENV"'
 
+      - name: 写入 Android JS 覆盖率概览
+        if: ${{ !cancelled() && env.COLLECT_NATIVE_COVERAGE == 'true' && hashFiles('.canyon_output/coverage-*.json') != '' }}
+        env:
+          SMOKE_OUTCOME: ${{ steps.smoke.outcome }}
+        run: |
+          report=$(pnpm --silent gen-coverage-report)
+          {
+            printf '## Android JS 覆盖率\n\n仅统计已加载的业务模块。\n\n'
+            if [[ "$SMOKE_OUTCOME" != success ]]; then
+              printf '> 冒烟未通过，以下结果只基于已采集的快照，可能不完整。\n\n'
+            fi
+            printf '```text\n%s\n```\n' "$report"
+          } >> "$GITHUB_STEP_SUMMARY"
+
       - name: 归档 Android 原始覆盖率快照
-        if: ${{ always() && inputs.native_coverage }}
+        if: ${{ !cancelled() && env.COLLECT_NATIVE_COVERAGE == 'true' }}
         uses: actions/upload-artifact@v4
         with:
           name: android-native-js-coverage
-          path: build/native-coverage/raw/*.json
+          path: .canyon_output/coverage-*.json
+          include-hidden-files: true
           if-no-files-found: error
 
       - name: 写入耗时摘要
