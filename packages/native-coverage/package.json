@@ -1,0 +1,32 @@
+{
+  "name": "@canyonjs/native-coverage",
+  "version": "0.1.0",
+  "private": true,
+  "bin": {
+    "native-coverage": "./bin/native-coverage.mjs"
+  },
+  "type": "module",
+  "exports": {
+    "./register": "./src/register.js",
+    "./collector": "./src/collector.mjs"
+  },
+  "peerDependencies": {
+    "react-native": ">=0.86.0"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "codegenConfig": {
+    "name": "CanyonNativeCoverageSpec",
+    "type": "modules",
+    "jsSrcsDir": "src/specs",
+    "android": {
+      "javaPackageName": "com.canyonjs.nativecoverage"
+    },
+    "ios": {
+      "modulesProvider": {
+        "CanyonNativeCoverage": "CanyonNativeCoverage"
+      }
+    }
+  }
+}

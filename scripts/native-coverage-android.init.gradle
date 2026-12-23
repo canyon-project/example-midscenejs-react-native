@@ -1,0 +1,7 @@
+gradle.beforeProject { project ->
+    if (project.path == ':app') {
+        // 使用标准 Release 变体，但不要覆盖普通 Release APK 或复用它的 bundle 输出。
+        def outputDir = project.providers.gradleProperty('canyonNativeCoverageOutput').get()
+        project.layout.buildDirectory.set(project.file(outputDir))
+    }
+}

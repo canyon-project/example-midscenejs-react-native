@@ -79,4 +79,5 @@ web/dist/
 !.yarn/sdks
 !.yarn/versions
 
-.idea
+
+.canyon_output
