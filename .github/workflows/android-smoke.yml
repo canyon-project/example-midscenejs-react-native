@@ -103,8 +103,7 @@ jobs:
           pnpm coverage:build:android
           {
             echo "NATIVE_COVERAGE_OUTPUT=$GITHUB_WORKSPACE/build/native-coverage/raw"
-            echo "ANDROID_APK_PATH=$GITHUB_WORKSPACE/android/app/build/outputs/apk/coverage/app-coverage.apk"
-            echo "ANDROID_APP_ID=com.yourorgname.app.coverage"
+            echo "ANDROID_APK_PATH=$GITHUB_WORKSPACE/build/native-coverage/android/outputs/apk/release/app-release.apk"
             echo "gradle_assemble_s=$(( $(date +%s) - start ))"
           } >> "$GITHUB_ENV"
 

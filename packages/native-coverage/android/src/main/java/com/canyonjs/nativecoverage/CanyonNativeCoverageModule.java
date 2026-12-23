@@ -1,6 +1,5 @@
 package com.canyonjs.nativecoverage;
 
-import android.content.pm.ApplicationInfo;
 import android.net.Credentials;
 import android.net.LocalServerSocket;
 import android.net.LocalSocket;
@@ -63,7 +62,7 @@ public final class CanyonNativeCoverageModule extends NativeCanyonNativeCoverage
 
   @Override
   public void start(Promise promise) {
-    if (!isCoverageEnabled()) {
+    if (!BuildConfig.COVERAGE_ENABLED) {
       promise.resolve(false);
       return;
     }
@@ -128,11 +127,6 @@ public final class CanyonNativeCoverageModule extends NativeCanyonNativeCoverage
       responses.shutdown();
     }
     super.invalidate();
-  }
-
-  private boolean isCoverageEnabled() {
-    return context.getPackageName().endsWith(".coverage")
-        && (context.getApplicationInfo().flags & ApplicationInfo.FLAG_DEBUGGABLE) != 0;
   }
 
   private void acceptRequests(LocalServerSocket listener) {

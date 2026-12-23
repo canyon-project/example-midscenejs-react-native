@@ -2405,7 +2405,7 @@ EXTERNAL SOURCES:
     :path: "../node_modules/react-native/ReactCommon/yoga"
 
 SPEC CHECKSUMS:
-  CanyonNativeCoverage: 5a85ec004df4d7610bc04fc492524cc7dcf84216
+  CanyonNativeCoverage: 459568acd92291a1fcbbbd34d9e71d2d24344b9f
   FBLazyVector: 2138c6c2ab66c31bf5754dc18097fbc498a49c7f
   hermes-engine: 63c5db7d529c36335fada6582fd293ae2a105d77
   RCTDeprecation: 96f68ebf33f8762466b01d57d6e873c4f30efb07

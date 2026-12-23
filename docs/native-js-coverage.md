@@ -14,12 +14,12 @@
 
 ## 独立取数
 
-换测试框架时也可以直接调用 CLI。先用 `pnpm coverage:build:android` 或 `pnpm coverage:build:ios` 构建，在目标设备安装并运行 `.coverage` 测试包。Android 用 ADB 序列号；iOS 用 Simulator UDID，只启动一个目标模拟器。iOS 真机及 Harmony 不支持。
+换测试框架时也可以直接调用 CLI。先用 `pnpm coverage:build:android` 或 `pnpm coverage:build:ios` 构建，在目标设备安装并运行对应安装包。脚本使用原有 Release 配置和应用 ID，把覆盖率产物放在独立的构建目录。只有覆盖率构建脚本启用 Istanbul 和原生监听；普通 Release 即使链接了 npm 包也不会监听。两个包应用 ID 相同，不能并存安装。Android 用 ADB 序列号；iOS 用 Simulator UDID，只启动一个目标模拟器。iOS 真机及 Harmony 不支持。
 
 ```sh
 pnpm coverage:native \
   --platform "$PLATFORM" --device "$DEVICE_ID" \
-  --app com.yourorgname.app.coverage \
+  --app com.yourorgname.app \
   --output build/native-coverage/raw --label 媒体列表
 ```
 

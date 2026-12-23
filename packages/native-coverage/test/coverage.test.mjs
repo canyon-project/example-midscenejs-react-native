@@ -7,7 +7,7 @@ import test from "node:test";
 import { requestCoverage, saveCoverage } from "../src/collector.mjs";
 import { createRuntime } from "../src/runtime.js";
 
-const target = { platform: "android", app: "com.example.app.coverage", device: "emulator-5554" };
+const target = { platform: "android", app: "com.example.app", device: "emulator-5554" };
 const file = "/repo/src/App.tsx";
 
 function coverage(hit) {

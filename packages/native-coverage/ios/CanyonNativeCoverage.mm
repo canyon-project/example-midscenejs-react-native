@@ -3,7 +3,11 @@
 #import <React/RCTInvalidating.h>
 #import <TargetConditionals.h>
 
-#if TARGET_OS_SIMULATOR
+#ifndef CANYON_NATIVE_COVERAGE
+#define CANYON_NATIVE_COVERAGE 0
+#endif
+
+#if TARGET_OS_SIMULATOR && CANYON_NATIVE_COVERAGE
 #import <dispatch/dispatch.h>
 #import <errno.h>
 #import <fcntl.h>
@@ -15,12 +19,7 @@
 @interface CanyonNativeCoverage : NSObject <NativeCanyonNativeCoverageSpec, RCTInvalidating>
 @end
 
-#if TARGET_OS_SIMULATOR
-static BOOL IsCoverageEnabled(void)
-{
-  return [NSBundle.mainBundle.bundleIdentifier hasSuffix:@".coverage"];
-}
-
+#if TARGET_OS_SIMULATOR && CANYON_NATIVE_COVERAGE
 static int OpenCoverageListener(void)
 {
   int listener = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
@@ -48,7 +47,7 @@ static int OpenCoverageListener(void)
 #endif
 
 @implementation CanyonNativeCoverage {
-#if TARGET_OS_SIMULATOR
+#if TARGET_OS_SIMULATOR && CANYON_NATIVE_COVERAGE
   int _listener;
   dispatch_source_t _acceptTimer;
   dispatch_io_t _requestChannel;
@@ -66,7 +65,7 @@ RCT_EXPORT_MODULE(CanyonNativeCoverage)
   return NO;
 }
 
-#if TARGET_OS_SIMULATOR
+#if TARGET_OS_SIMULATOR && CANYON_NATIVE_COVERAGE
 - (instancetype)init
 {
   if ((self = [super init])) {
@@ -151,7 +150,7 @@ RCT_EXPORT_MODULE(CanyonNativeCoverage)
 
 - (void)invalidate
 {
-#if TARGET_OS_SIMULATOR
+#if TARGET_OS_SIMULATOR && CANYON_NATIVE_COVERAGE
   _invalidated = YES;
   if (_acceptTimer != nil) {
     dispatch_source_cancel(_acceptTimer);
@@ -167,8 +166,8 @@ RCT_EXPORT_MODULE(CanyonNativeCoverage)
 
 - (void)start:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject
 {
-#if TARGET_OS_SIMULATOR
-  if (!_invalidated && IsCoverageEnabled()) {
+#if TARGET_OS_SIMULATOR && CANYON_NATIVE_COVERAGE
+  if (!_invalidated) {
     if (_listener < 0) {
       _listener = OpenCoverageListener();
       if (_listener < 0) {
@@ -195,7 +194,7 @@ RCT_EXPORT_MODULE(CanyonNativeCoverage)
 
 - (void)readRequest:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject
 {
-#if TARGET_OS_SIMULATOR
+#if TARGET_OS_SIMULATOR && CANYON_NATIVE_COVERAGE
   if (_requestId != nil && !_requestDelivered) {
     _requestDelivered = YES;
     resolve(_requestId);
@@ -210,7 +209,7 @@ RCT_EXPORT_MODULE(CanyonNativeCoverage)
         resolve:(RCTPromiseResolveBlock)resolve
          reject:(RCTPromiseRejectBlock)reject
 {
-#if TARGET_OS_SIMULATOR
+#if TARGET_OS_SIMULATOR && CANYON_NATIVE_COVERAGE
   if (_requestDelivered && _responseResolve == nil && [_requestId isEqualToString:requestId]) {
     NSData *data = [json dataUsingEncoding:NSUTF8StringEncoding];
     if (data.length == 0) {

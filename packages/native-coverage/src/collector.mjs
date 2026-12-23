@@ -63,9 +63,9 @@ async function readWhenReady(port, timeout) {
 async function requestFromDevice({ platform, device, app, timeout }) {
   if (
     !/^[A-Za-z0-9.:-]+$/.test(device ?? "") ||
-    !/^[A-Za-z0-9_]+(?:[.-][A-Za-z0-9_]+)*\.coverage$/.test(app)
+    !/^[A-Za-z0-9_]+(?:[.-][A-Za-z0-9_]+)+$/.test(app ?? "")
   ) {
-    throw new Error("请提供有效的设备 ID 和覆盖率测试包应用 ID");
+    throw new Error("请提供有效的设备 ID 和应用 ID");
   }
   if (platform === "android") {
     const adb = (...args) => run("adb", ["-s", device, ...args]);

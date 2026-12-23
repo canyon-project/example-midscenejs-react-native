@@ -10,17 +10,21 @@ try {
   switch (process.argv[2]) {
     case "android": {
       const architectures = process.env.REACT_NATIVE_ARCHITECTURES;
+      const output = join(root, "build/native-coverage/android");
       execFileSync(
         "./gradlew",
         [
-          "assembleCoverage",
-          "--rerun-tasks",
+          "assembleRelease",
+          "--init-script",
+          join(root, "scripts/native-coverage-android.init.gradle"),
+          "-PcanyonNativeCoverage=1",
+          `-PcanyonNativeCoverageOutput=${output}`,
           "--no-build-cache",
           ...(architectures ? [`-PreactNativeArchitectures=${architectures}`] : []),
         ],
         { cwd: join(root, "android"), env, stdio: "inherit" },
       );
-      console.log("覆盖率安装包：android/app/build/outputs/apk/coverage/app-coverage.apk");
+      console.log(`覆盖率安装包：${join(output, "outputs/apk/release/app-release.apk")}`);
       break;
     }
     case "ios": {
@@ -44,7 +48,7 @@ try {
           "generic/platform=iOS Simulator",
           "-derivedDataPath",
           derived,
-          "APP_BUNDLE_IDENTIFIER=com.yourorgname.app.coverage",
+          "CANYON_NATIVE_COVERAGE_ENABLED=1",
           "NATIVE_COVERAGE=1",
           "CODE_SIGNING_ALLOWED=NO",
           "build",

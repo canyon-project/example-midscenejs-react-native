@@ -15,4 +15,8 @@ Pod::Spec.new do |s|
   s.requires_arc = true
 
   install_modules_dependencies(s)
+  s.pod_target_xcconfig = s.to_hash.fetch('pod_target_xcconfig').merge(
+    'CANYON_NATIVE_COVERAGE_ENABLED' => '0',
+    'GCC_PREPROCESSOR_DEFINITIONS' => '$(inherited) CANYON_NATIVE_COVERAGE=$(CANYON_NATIVE_COVERAGE_ENABLED)',
+  )
 end
