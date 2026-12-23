@@ -104,6 +104,15 @@ android {
             minifyEnabled enableProguardInReleaseBuilds
             proguardFiles getDefaultProguardFile("proguard-android.txt"), "proguard-rules.pro"
         }
+        coverage {
+            initWith(release)
+            // 允许 adb run-as 访问沙箱，但不加入 RN 的 debuggableVariants，以便内置 JS bundle。
+            debuggable true
+            // AGP 为可调试变体编译 Debug C++，需要匹配依赖库的 Debug ABI。
+            matchingFallbacks = ["debug"]
+            applicationIdSuffix ".coverage"
+            manifestPlaceholders["usesCleartextTraffic"] = "false"
+        }
     }
 }
 

@@ -7,6 +7,7 @@ import { IOSDevice } from "@midscene/ios";
 import { afterEach, beforeEach, expect, test } from "vitest";
 
 import { APP_ID } from "./constants";
+import { flushNativeCoverage } from "./native-coverage";
 import { HOME_TITLE, textFromAccessibilityXml, waitForHomeScreen } from "./welcome-screen";
 
 process.env.NO_PROXY = [process.env.NO_PROXY, "127.0.0.1", "localhost", "::1"]
@@ -41,12 +42,17 @@ afterEach(async () => {
   device = undefined;
   if (!current) return;
   try {
-    await current.terminate(APP_ID);
-  } catch {
-    // ignore
+    await flushNativeCoverage("ios", process.env.IOS_SIM_UDID ?? "", APP_ID);
+  } finally {
+    try {
+      await current.terminate(APP_ID);
+    } catch {
+      // App 可能已退出，仍清理设备连接。
+    } finally {
+      await current.destroy();
+    }
   }
-  await current.destroy();
-});
+}, 30_000);
 
 async function fetchWdaSource(): Promise<string> {
   const res = await fetch(`http://${wdaHost}:${wdaPort}/source`);

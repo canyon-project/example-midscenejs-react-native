@@ -1,0 +1,15 @@
+apply plugin: "com.android.library"
+apply plugin: "com.facebook.react"
+
+android {
+    namespace "com.canyonjs.nativecoverage"
+    compileSdk(rootProject.ext.has("compileSdkVersion") ? rootProject.ext.compileSdkVersion : 36)
+
+    defaultConfig {
+        minSdk(rootProject.ext.has("minSdkVersion") ? rootProject.ext.minSdkVersion : 24)
+    }
+}
+
+dependencies {
+    implementation("com.facebook.react:react-android")
+}

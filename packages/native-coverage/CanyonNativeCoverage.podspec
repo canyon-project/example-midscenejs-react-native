@@ -1,0 +1,18 @@
+require 'json'
+
+package = JSON.parse(File.read(File.join(__dir__, 'package.json')))
+
+Pod::Spec.new do |s|
+  s.name = 'CanyonNativeCoverage'
+  s.version = package.fetch('version')
+  s.summary = 'React Native JavaScript 覆盖率的 iOS 模拟器文件传输模块'
+  s.homepage = 'https://github.com/canyon-project/example-midscenejs-react-native'
+  s.license = { :type => 'UNLICENSED', :text => '本地私有包，未授权分发。' }
+  s.author = 'Canyon Project'
+  s.source = { :git => 'https://github.com/canyon-project/example-midscenejs-react-native.git' }
+  s.platform = :ios, '15.1'
+  s.source_files = 'ios/**/*.mm'
+  s.requires_arc = true
+
+  install_modules_dependencies(s)
+end

@@ -8,6 +8,9 @@ importers:
 
   .:
     dependencies:
+      '@canyonjs/native-coverage':
+        specifier: link:packages/native-coverage
+        version: link:packages/native-coverage
       '@gorhom/bottom-sheet':
         specifier: 5.2.14
         version: 5.2.14(@types/react@19.3.4)(react-native-gesture-handler@2.33.1(react-native@0.86.3(@babel/core@7.29.21)(@react-native-community/cli@20.1.0(typescript@7.1.2))(@react-native/metro-config@0.86.3(@babel/core@7.29.21))(@types/react@19.3.4)(react@19.2.3))(react@19.2.3))(react-native-reanimated@4.7.2(react-native-worklets@0.13.2(@babel/core@7.29.21)(@react-native/metro-config@0.86.3(@babel/core@7.29.21))(react-native@0.86.3(@babel/core@7.29.21)(@react-native-community/cli@20.1.0(typescript@7.1.2))(@react-native/metro-config@0.86.3(@babel/core@7.29.21))(@types/react@19.3.4)(react@19.2.3))(react@19.2.3))(react-native@0.86.3(@babel/core@7.29.21)(@react-native-community/cli@20.1.0(typescript@7.1.2))(@react-native/metro-config@0.86.3(@babel/core@7.29.21))(@types/react@19.3.4)(react@19.2.3))(react@19.2.3))(react-native@0.86.3(@babel/core@7.29.21)(@react-native-community/cli@20.1.0(typescript@7.1.2))(@react-native/metro-config@0.86.3(@babel/core@7.29.21))(@types/react@19.3.4)(react@19.2.3))(react@19.2.3)

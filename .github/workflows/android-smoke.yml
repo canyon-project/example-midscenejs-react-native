@@ -5,6 +5,11 @@ on:
     branches: [main]
   pull_request:
   workflow_dispatch:
+    inputs:
+      native_coverage:
+        description: 构建覆盖率测试包并收集 Native JS 覆盖率
+        type: boolean
+        default: false
 
 concurrency:
   group: android-smoke-${{ github.workflow }}-${{ github.ref }}
@@ -82,12 +87,27 @@ jobs:
           key: avd-${{ runner.os }}-${{ env.AVD_API_LEVEL }}-${{ env.AVD_TARGET }}-${{ env.AVD_ARCH }}-${{ env.AVD_PROFILE }}-v1
 
       - name: 构建 Release APK（x86_64）
+        if: ${{ !inputs.native_coverage }}
         working-directory: android
         timeout-minutes: 35
         run: |
           start=$(date +%s)
           ./gradlew assembleRelease --no-daemon --stacktrace -PreactNativeArchitectures=x86_64
           echo "gradle_assemble_s=$(( $(date +%s) - start ))" >> "$GITHUB_ENV"
+
+      - name: 构建 Android 覆盖率测试包
+        if: inputs.native_coverage
+        timeout-minutes: 35
+        run: |
+          start=$(date +%s)
+          pnpm coverage:build:android
+          manifest=$(<build/native-coverage/android/latest-manifest.txt)
+          {
+            echo "NATIVE_COVERAGE_MANIFEST=$manifest"
+            echo "ANDROID_APK_PATH=$(dirname "$manifest")/app-coverage.apk"
+            echo "ANDROID_APP_ID=com.yourorgname.app.coverage"
+            echo "gradle_assemble_s=$(( $(date +%s) - start ))"
+          } >> "$GITHUB_ENV"
 
       - name: 生成 AVD 快照
         if: steps.avd-cache.outputs.cache-hit != 'true'
@@ -122,9 +142,27 @@ jobs:
             bash -c 'set -euo pipefail;
             start=$(date +%s);
             export SKIP_BUILD=1 SKIP_EMULATOR_START=1
-            ANDROID_APK_PATH="${GITHUB_WORKSPACE}/android/app/build/outputs/apk/release/app-release.apk";
+            ANDROID_APK_PATH="${ANDROID_APK_PATH:-${GITHUB_WORKSPACE}/android/app/build/outputs/apk/release/app-release.apk}";
             bash e2e/scripts/run-android-smoke.sh;
             echo "smoke_script_s=$(( $(date +%s) - start ))" >> "$GITHUB_ENV"'
+
+      - name: 生成 Android 覆盖率报告
+        if: inputs.native_coverage
+        run: |
+          pnpm coverage:test
+          pnpm coverage:native report --manifest "$NATIVE_COVERAGE_MANIFEST" \
+            --input build/native-coverage/raw --output build/native-coverage/report
+
+      - name: 归档 Android 覆盖率产物
+        if: ${{ always() && inputs.native_coverage }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-native-js-coverage
+          path: |
+            build/native-coverage/android/nc-*/manifest.json
+            build/native-coverage/android/nc-*/baseline.json
+            build/native-coverage/raw/*.json
+            build/native-coverage/report/coverage-final.json
 
       - name: 写入耗时摘要
         if: always()

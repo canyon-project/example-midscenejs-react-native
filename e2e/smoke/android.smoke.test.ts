@@ -7,6 +7,7 @@ import { AndroidDevice, getConnectedDevices } from "@midscene/android";
 import { afterEach, beforeEach, expect, test } from "vitest";
 
 import { ANDROID_APP_ID, ANDROID_LAUNCH_TARGET } from "./constants";
+import { flushNativeCoverage } from "./native-coverage";
 import {
   HOME_TITLE,
   textFromAccessibilityXml,
@@ -32,12 +33,17 @@ afterEach(async () => {
   device = undefined;
   if (!current) return;
   try {
-    await current.terminate(ANDROID_APP_ID);
-  } catch {
-    // ignore
+    await flushNativeCoverage("android", udid, ANDROID_APP_ID);
+  } finally {
+    try {
+      await current.terminate(ANDROID_APP_ID);
+    } catch {
+      // App 可能已退出，仍清理设备连接。
+    } finally {
+      await current.destroy();
+    }
   }
-  await current.destroy();
-});
+}, 30_000);
 
 function adbShell(command: string): string {
   return execFileSync("adb", ["-s", udid, "shell", command], {

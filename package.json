@@ -5,6 +5,10 @@
   "type": "module",
   "scripts": {
     "start": "react-native start",
+    "coverage:build:android": "node scripts/build-native-coverage.mjs android",
+    "coverage:build:ios": "node scripts/build-native-coverage.mjs ios",
+    "coverage:native": "node packages/native-coverage/bin/native-coverage.mjs",
+    "coverage:test": "node --test packages/native-coverage/test/*.test.mjs",
     "build:harmony": "bash scripts/build-harmony.sh",
     "dev:web": "vite --config web/vite.config.ts",
     "build:web": "vite build --config web/vite.config.ts",
@@ -16,6 +20,7 @@
     "prepare": "simple-git-hooks"
   },
   "dependencies": {
+    "@canyonjs/native-coverage": "link:packages/native-coverage",
     "@gorhom/bottom-sheet": "5.2.14",
     "@react-native-oh/react-native-harmony": "0.86.2",
     "@react-native-oh/react-native-harmony-cli": "0.86.2",
