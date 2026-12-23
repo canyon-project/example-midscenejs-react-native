@@ -1,0 +1,95 @@
+name: 鸿蒙冒烟
+
+# 使用 isaced/setup-ohos 在 GitHub-hosted Ubuntu 上安装 DevEco CLI（hvigorw/ohpm/SDK）。
+# 该 Action 不提供模拟器 / hdc 设备冒烟，仅验证 Release HAP 能打出。
+# 文档：https://github.com/isaced/setup-ohos
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: harmony-smoke-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  build-harmony:
+    name: 鸿蒙 HAP 构建
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      CI: "true"
+      APP_ID: com.yourorgname.app
+      BUILD_MODE: release
+      LANG: en_US.UTF-8
+      LC_ALL: en_US.UTF-8
+      NODE_OPTIONS: "--dns-result-order=ipv4first"
+
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: 安装 pnpm
+        uses: pnpm/action-setup@v4
+
+      - name: 安装 Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: pnpm
+
+      - name: 安装鸿蒙工具链（setup-ohos）
+        id: ohos
+        uses: isaced/setup-ohos@v1
+        with:
+          hvigor: true
+          tools: none
+          jdk-version: "17"
+          pnpm-version: "8.13.1"
+
+      - name: 安装依赖
+        run: |
+          start=$(date +%s)
+          pnpm install --frozen-lockfile
+          echo "pnpm_install_s=$(( $(date +%s) - start ))" >> "$GITHUB_ENV"
+
+      - name: 打 Release HAP
+        timeout-minutes: 45
+        run: |
+          start=$(date +%s)
+          # setup-ohos 导出 DEVECO_ROOT / DEVECO_SDK_HOME，并把 hvigorw、ohpm 加入 PATH
+          export TMPDIR="${RUNNER_TEMP}"
+          export HVIGOR_USER_HOME="${RUNNER_TEMP}/hvigor-home"
+          export DEVECO_HOME="${DEVECO_ROOT:-${DEVECO_HOME:-}}"
+          command -v hvigorw
+          command -v ohpm
+          BUILD_MODE=release pnpm build:harmony
+          HAP="$(find harmony/entry/build -name '*.hap' | head -n1)"
+          [[ -f "$HAP" ]]
+          echo "harmony_build_s=$(( $(date +%s) - start ))" >> "$GITHUB_ENV"
+          ls -lh "$HAP"
+
+      - name: 写入耗时摘要
+        if: always()
+        run: |
+          {
+            echo "## 鸿蒙 HAP 构建 · 耗时"
+            echo ""
+            echo "| 阶段 | 秒 |"
+            echo "| --- | ---: |"
+            echo "| pnpm 安装依赖 | ${pnpm_install_s:-无} |"
+            echo "| 打 Release HAP | ${harmony_build_s:-无} |"
+            echo ""
+            echo "工具链：\`isaced/setup-ohos@v1\`（\`hvigor: true\`）"
+            echo ""
+            echo "> 该 Action **不含模拟器**；本 job 只验证 HAP 可构建。"
+            echo "> 设备 / Midscene 冒烟需另接真机或带模拟器的环境。"
+          } >> "$GITHUB_STEP_SUMMARY"

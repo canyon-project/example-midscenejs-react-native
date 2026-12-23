@@ -1,0 +1,11 @@
+{
+  modelVersion: "5.0.0",
+  dependencies: {
+    // 短相对路径：hvigor 缓存会把绝对路径编进单文件名，长路径会 ENAMETOOLONG
+    "@rnoh/hvigor-plugin": "./plugins/rnoh.tgz",
+  },
+  execution: {},
+  logging: {},
+  debugging: {},
+  nodeOptions: {},
+}

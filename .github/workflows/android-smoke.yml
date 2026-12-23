@@ -1,0 +1,144 @@
+name: Android 冒烟
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: android-smoke-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  smoke-android:
+    name: Android 模拟器冒烟
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      CI: "true"
+      ANDROID_APP_ID: com.yourorgname.app
+      # 只编模拟器 ABI，缩短 CI 构建时间
+      ORG_GRADLE_PROJECT_reactNativeArchitectures: x86_64
+      REACT_NATIVE_ARCHITECTURES: x86_64
+      AVD_API_LEVEL: "34"
+      AVD_TARGET: google_apis
+      AVD_ARCH: x86_64
+      AVD_PROFILE: pixel_6
+      AVD_NAME: smoke
+      # GitHub-hosted Ubuntu runner 默认 SDK 路径
+      ANDROID_HOME: /usr/local/lib/android/sdk
+      ANDROID_SDK_ROOT: /usr/local/lib/android/sdk
+
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v4
+
+      # 不写 version，沿用 package.json 的 packageManager（避免与 pnpm@10.33.0 冲突）
+      - name: 安装 pnpm
+        uses: pnpm/action-setup@v4
+
+      - name: 安装 Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: pnpm
+
+      - name: 安装 Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      # 比手写 actions/cache 更稳：依赖 + build cache，job 成功结束才写入
+      - name: 配置 Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: 安装依赖
+        run: |
+          start=$(date +%s)
+          pnpm install --frozen-lockfile
+          echo "pnpm_install_s=$(( $(date +%s) - start ))" >> "$GITHUB_ENV"
+
+      - name: 启用 KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+
+      # 打包前恢复 CMake；AVD/system-image 一并恢复。冷启动里 SDK/模拟器约占 ~80s
+      - name: 缓存 AVD、系统镜像与 CMake
+        uses: actions/cache@v4
+        id: avd-cache
+        with:
+          path: |
+            ~/.android/avd/*
+            ~/.android/adb*
+            ${{ env.ANDROID_SDK_ROOT }}/system-images/android-${{ env.AVD_API_LEVEL }}/${{ env.AVD_TARGET }}/${{ env.AVD_ARCH }}
+            ${{ env.ANDROID_SDK_ROOT }}/cmake
+          key: avd-${{ runner.os }}-${{ env.AVD_API_LEVEL }}-${{ env.AVD_TARGET }}-${{ env.AVD_ARCH }}-${{ env.AVD_PROFILE }}-v1
+
+      - name: 构建 Release APK（x86_64）
+        working-directory: android
+        timeout-minutes: 35
+        run: |
+          start=$(date +%s)
+          ./gradlew assembleRelease --no-daemon --stacktrace -PreactNativeArchitectures=x86_64
+          echo "gradle_assemble_s=$(( $(date +%s) - start ))" >> "$GITHUB_ENV"
+
+      - name: 生成 AVD 快照
+        if: steps.avd-cache.outputs.cache-hit != 'true'
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: ${{ env.AVD_API_LEVEL }}
+          target: ${{ env.AVD_TARGET }}
+          arch: ${{ env.AVD_ARCH }}
+          profile: ${{ env.AVD_PROFILE }}
+          avd-name: ${{ env.AVD_NAME }}
+          force-avd-creation: false
+          emulator-boot-timeout: 600
+          disable-animations: false
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
+          script: echo "已生成用于缓存的 AVD 快照。"
+
+      - name: 在模拟器上跑冒烟
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: ${{ env.AVD_API_LEVEL }}
+          target: ${{ env.AVD_TARGET }}
+          arch: ${{ env.AVD_ARCH }}
+          profile: ${{ env.AVD_PROFILE }}
+          avd-name: ${{ env.AVD_NAME }}
+          force-avd-creation: false
+          disable-animations: true
+          emulator-boot-timeout: 600
+          # 命中 snapshot：-no-snapshot-save；勿用 -no-snapshot（会禁用加载）
+          emulator-options: -no-snapshot-save -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
+          # android-emulator-runner 按行拆成多次 sh -c，变量无法跨行；整段放进一次 bash -c
+          script: >
+            bash -c 'set -euo pipefail;
+            start=$(date +%s);
+            export SKIP_BUILD=1 SKIP_EMULATOR_START=1
+            ANDROID_APK_PATH="${GITHUB_WORKSPACE}/android/app/build/outputs/apk/release/app-release.apk";
+            bash e2e/scripts/run-android-smoke.sh;
+            echo "smoke_script_s=$(( $(date +%s) - start ))" >> "$GITHUB_ENV"'
+
+      - name: 写入耗时摘要
+        if: always()
+        run: |
+          {
+            echo "## Android 模拟器冒烟 · 耗时"
+            echo ""
+            echo "| 阶段 | 秒 |"
+            echo "| --- | ---: |"
+            echo "| pnpm 安装依赖 | ${pnpm_install_s:-无} |"
+            echo "| gradle assembleRelease | ${gradle_assemble_s:-无} |"
+            echo "| 冒烟脚本（安装 + vitest） | ${smoke_script_s:-无} |"
+            echo "| AVD 缓存命中 | ${{ steps.avd-cache.outputs.cache-hit }} |"
+            echo ""
+            echo "模拟器 SDK 安装 / 开机耗时见上方 \`android-emulator-runner\` 步骤（Actions 界面自带步骤时长）。"
+            echo "冷跑基线（缓存未命中）：gradle 约 177s，安装 Android SDK 约 46s，模拟器开机约 36s，vitest 约 10s。"
+          } >> "$GITHUB_STEP_SUMMARY"

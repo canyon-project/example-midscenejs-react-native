@@ -1,0 +1,144 @@
+name: iOS 冒烟
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ios-smoke-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  smoke-ios:
+    name: iOS 模拟器冒烟
+    runs-on: macos-15
+    timeout-minutes: 75
+    env:
+      CI: "true"
+      APP_ID: com.yourorgname.app
+      IOS_BUNDLE_ID: com.yourorgname.app
+      MIDSCENE_WDA_HOST: 127.0.0.1
+      MIDSCENE_WDA_PORT: "8100"
+      LANG: en_US.UTF-8
+      LC_ALL: en_US.UTF-8
+      NO_PROXY: 127.0.0.1,localhost,::1
+
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v4
+
+      # 不写 version，沿用 package.json 的 packageManager
+      - name: 安装 pnpm
+        uses: pnpm/action-setup@v4
+
+      - name: 安装 Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: pnpm
+
+      - name: 安装 Ruby
+        uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: "3.2"
+          bundler-cache: true
+
+      - name: 安装依赖
+        run: |
+          start=$(date +%s)
+          pnpm install --frozen-lockfile
+          echo "pnpm_install_s=$(( $(date +%s) - start ))" >> "$GITHUB_ENV"
+
+      - name: 缓存 CocoaPods
+        uses: actions/cache@v4
+        id: pods-cache
+        with:
+          path: |
+            ios/Pods
+            ~/Library/Caches/CocoaPods
+          # 尚无 Podfile.lock 入库时用 Podfile + JS lock；有 lock 后可再收紧
+          key: pods-${{ runner.os }}-${{ hashFiles('ios/Podfile', 'pnpm-lock.yaml', 'package.json') }}
+          restore-keys: |
+            pods-${{ runner.os }}-
+
+      - name: 执行 pod install
+        working-directory: ios
+        run: |
+          start=$(date +%s)
+          for attempt in 1 2 3; do
+            if bundle exec pod install; then
+              echo "pod_install_s=$(( $(date +%s) - start ))" >> "$GITHUB_ENV"
+              exit 0
+            fi
+            echo "::warning::pod install 第 ${attempt} 次失败，重试中…"
+            sleep 5
+          done
+          echo "::error::pod install 连续失败 3 次"
+          exit 1
+
+      - name: 构建 Release.app（模拟器）
+        timeout-minutes: 45
+        run: |
+          start=$(date +%s)
+          xcodebuild \
+            -workspace ios/app.xcworkspace \
+            -scheme app \
+            -configuration Release \
+            -sdk iphonesimulator \
+            -destination "generic/platform=iOS Simulator" \
+            -derivedDataPath ios/build \
+            CODE_SIGN_IDENTITY="" \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGNING_ALLOWED=NO \
+            build
+          test -d ios/build/Build/Products/Release-iphonesimulator/app.app
+          echo "xcodebuild_s=$(( $(date +%s) - start ))" >> "$GITHUB_ENV"
+
+      - name: 启动 iOS 模拟器
+        run: |
+          start=$(date +%s)
+          bash e2e/scripts/ensure-ios-simulator.sh
+          echo "simulator_boot_s=$(( $(date +%s) - start ))" >> "$GITHUB_ENV"
+
+      - name: 缓存 WebDriverAgent
+        uses: actions/cache@v4
+        with:
+          path: |
+            ${{ runner.temp }}/WebDriverAgent
+            ${{ runner.temp }}/wda-derived
+          key: wda-${{ runner.os }}-${{ runner.arch }}-v1
+
+      - name: 在模拟器上跑冒烟
+        env:
+          WDA_ROOT: ${{ runner.temp }}/WebDriverAgent
+          WDA_DERIVED_DATA: ${{ runner.temp }}/wda-derived
+          TMPDIR: ${{ runner.temp }}
+        run: |
+          start=$(date +%s)
+          export SKIP_BUILD=1
+          export IOS_APP_PATH="${GITHUB_WORKSPACE}/ios/build/Build/Products/Release-iphonesimulator/app.app"
+          bash e2e/scripts/run-ios-smoke.sh
+          echo "smoke_script_s=$(( $(date +%s) - start ))" >> "$GITHUB_ENV"
+
+      - name: 写入耗时摘要
+        if: always()
+        run: |
+          {
+            echo "## iOS 模拟器冒烟 · 耗时"
+            echo ""
+            echo "| 阶段 | 秒 |"
+            echo "| --- | ---: |"
+            echo "| pnpm 安装依赖 | ${pnpm_install_s:-无} |"
+            echo "| pod install | ${pod_install_s:-无} |"
+            echo "| xcodebuild Release | ${xcodebuild_s:-无} |"
+            echo "| 模拟器开机 | ${simulator_boot_s:-无} |"
+            echo "| 冒烟脚本（WDA + Midscene） | ${smoke_script_s:-无} |"
+            echo "| CocoaPods 缓存命中 | ${{ steps.pods-cache.outputs.cache-hit }} |"
+            echo ""
+            echo "SIM_UDID=\`${SIM_UDID:-无}\` · 断言走 \`@midscene/ios\` + WDA \`/source\`"
+          } >> "$GITHUB_STEP_SUMMARY"
