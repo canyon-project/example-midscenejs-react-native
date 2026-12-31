@@ -125,6 +125,17 @@ jobs:
           bash e2e/scripts/run-ios-smoke.sh
           echo "smoke_script_s=$(( $(date +%s) - start ))" >> "$GITHUB_ENV"
 
+      - name: 收集 iOS 原始覆盖率
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: canyon-coverage-ios
+          path: |
+            .canyon_output/coverage-ios-*.json
+            .canyon_output/coverage-final-init-*.json
+          include-hidden-files: true
+          if-no-files-found: warn
+
       - name: 写入耗时摘要
         if: always()
         run: |
