@@ -17,7 +17,7 @@ pnpm exec playwright test --config e2e/playwright.config.ts
 
 Android 和 iOS 冒烟任务沿用原来的 Release 打包流程，是否插桩由项目现有配置决定。`index.js` 在 App 加载后发现已有 `globalThis.__coverage__` 才启动纯 JS client。Vitest 在宿主启动本机 Hono collector，首页校验后采一次，`afterEach` 再采一次，等原子落盘后才关闭 App。
 
-快照保存在 `.canyon_output/coverage-<平台>-<采集点>-<请求 ID>.json`。CI 分别上传 `canyon-coverage-android`、`canyon-coverage-ios` 两个 artifact，即使用例失败也会保留已成功落盘的快照。快照保留插桩生成的原始对象，计数累计，不合并、不上传 Canyon。原有 Canyon 插桩如果生成了 `coverage-final-init-*.json` 映射文件，CI 也会一并保留。
+快照保存在 `.canyon_output/coverage-<平台>-<采集点>-<请求 ID>.json`。CI 分别上传 `canyon-coverage-android`、`canyon-coverage-ios` 两个 artifact，即使用例失败也会保留已成功落盘的快照。快照保留插桩生成的原始对象，计数累计，不合并、不上传 Canyon。原有 Canyon 插桩如果生成了 `coverage-final-init-*.json` 映射文件，CI 也会一并保留。冒烟结束后会执行 `npx nyc report --reporter=html --temp-dir=./.canyon_output`，把生成的 `coverage/` HTML 报告放进同一 artifact；打开其中的 `coverage/index.html` 即可查看。HTML 报告需要运行时快照带上 Istanbul 映射，因此 Canyon 插桩开启了 `keepMap`。
 
 已配置模拟器及原有冒烟环境时，可以用以下命令构建并运行测试包；不需要设备验证采集协议时，单独运行 `pnpm test:coverage`。
 
