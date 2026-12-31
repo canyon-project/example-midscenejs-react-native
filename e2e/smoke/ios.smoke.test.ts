@@ -4,8 +4,9 @@
 import { execFileSync } from "node:child_process";
 
 import { IOSDevice } from "@midscene/ios";
-import { afterEach, beforeEach, expect, test } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, expect, test } from "vitest";
 
+import { startSmokeCoverage } from "../coverage/smoke.js";
 import { APP_ID } from "./constants";
 import { HOME_TITLE, textFromAccessibilityXml, waitForHomeScreen } from "./welcome-screen";
 
@@ -24,11 +25,22 @@ for (const key of [
 }
 
 let device: IOSDevice | undefined;
+let coverage: Awaited<ReturnType<typeof startSmokeCoverage>>;
+let launched = false;
 
 const wdaHost = process.env.MIDSCENE_WDA_HOST ?? "127.0.0.1";
 const wdaPort = Number(process.env.MIDSCENE_WDA_PORT ?? "8100");
 
+beforeAll(async () => {
+  coverage = await startSmokeCoverage("ios");
+});
+
+afterAll(async () => {
+  await coverage?.close();
+});
+
 beforeEach(async () => {
+  launched = false;
   device = new IOSDevice({
     wdaHost,
     wdaPort,
@@ -41,11 +53,15 @@ afterEach(async () => {
   device = undefined;
   if (!current) return;
   try {
-    await current.terminate(APP_ID);
-  } catch {
-    // ignore
+    if (launched) await coverage?.snapshot("before-teardown");
+  } finally {
+    try {
+      await current.terminate(APP_ID);
+    } catch {
+      // App 可能已退出，仍要释放设备资源。
+    }
+    await current.destroy();
   }
-  await current.destroy();
 });
 
 async function fetchWdaSource(): Promise<string> {
@@ -61,12 +77,14 @@ test("iOS 打开后进入媒体列表", async () => {
   if (!device) throw new Error("Device 未初始化");
 
   await device.launch(APP_ID);
+  launched = true;
 
   const blob = await waitForHomeScreen(async () =>
     textFromAccessibilityXml(await fetchWdaSource()),
   );
 
   expect(blob).toContain(HOME_TITLE);
+  await coverage.snapshot("home");
 
   const apps = execFileSync("xcrun", ["simctl", "listapps", "booted"], {
     encoding: "utf8",

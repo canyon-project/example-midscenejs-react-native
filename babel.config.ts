@@ -7,6 +7,7 @@ export default {
       "@canyonjs",
       {
         ci: true,
+        keepMap: true,
       },
     ],
   ],

@@ -24,7 +24,8 @@ jobs:
       # 只编模拟器 ABI，缩短 CI 构建时间
       ORG_GRADLE_PROJECT_reactNativeArchitectures: x86_64
       REACT_NATIVE_ARCHITECTURES: x86_64
-      AVD_API_LEVEL: "34"
+      # 仅升级测试设备：Android 17 默认允许回环 HTTP，无需改 Release 网络策略。
+      AVD_API_LEVEL: "37.0"
       AVD_TARGET: google_apis
       AVD_ARCH: x86_64
       AVD_PROFILE: pixel_6
@@ -81,6 +82,9 @@ jobs:
             ${{ env.ANDROID_SDK_ROOT }}/cmake
           key: avd-${{ runner.os }}-${{ env.AVD_API_LEVEL }}-${{ env.AVD_TARGET }}-${{ env.AVD_ARCH }}-${{ env.AVD_PROFILE }}-v1
 
+      - name: 验证覆盖率采集协议
+        run: pnpm test:coverage
+
       - name: 构建 Release APK（x86_64）
         working-directory: android
         timeout-minutes: 35
@@ -125,6 +129,22 @@ jobs:
             ANDROID_APK_PATH="${GITHUB_WORKSPACE}/android/app/build/outputs/apk/release/app-release.apk";
             bash e2e/scripts/run-android-smoke.sh;
             echo "smoke_script_s=$(( $(date +%s) - start ))" >> "$GITHUB_ENV"'
+
+      - name: 生成 Android HTML 覆盖率报告
+        if: always()
+        run: npx nyc report --reporter=html --temp-dir=./.canyon_output
+
+      - name: 收集 Android 原始覆盖率
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: canyon-coverage-android
+          path: |
+            .canyon_output/coverage-android-*.json
+            .canyon_output/coverage-final-init-*.json
+            coverage
+          include-hidden-files: true
+          if-no-files-found: warn
 
       - name: 写入耗时摘要
         if: always()
