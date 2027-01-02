@@ -5,6 +5,11 @@ on:
     branches: [main]
   pull_request:
   workflow_dispatch:
+    inputs:
+      native_coverage:
+        description: 构建覆盖率测试包并收集 Native JS 覆盖率
+        type: boolean
+        default: false
 
 concurrency:
   group: ios-smoke-${{ github.workflow }}-${{ github.ref }}
@@ -20,6 +25,7 @@ jobs:
     timeout-minutes: 75
     env:
       CI: "true"
+      COLLECT_NATIVE_COVERAGE: ${{ github.event_name == 'pull_request' || inputs.native_coverage == true }}
       APP_ID: com.yourorgname.app
       IOS_BUNDLE_ID: com.yourorgname.app
       MIDSCENE_WDA_HOST: 127.0.0.1
@@ -82,6 +88,7 @@ jobs:
           exit 1
 
       - name: 构建 Release.app（模拟器）
+        if: env.COLLECT_NATIVE_COVERAGE != 'true'
         timeout-minutes: 45
         run: |
           start=$(date +%s)
@@ -99,6 +106,18 @@ jobs:
           test -d ios/build/Build/Products/Release-iphonesimulator/app.app
           echo "xcodebuild_s=$(( $(date +%s) - start ))" >> "$GITHUB_ENV"
 
+      - name: 构建 iOS 覆盖率测试包
+        if: env.COLLECT_NATIVE_COVERAGE == 'true'
+        timeout-minutes: 45
+        run: |
+          start=$(date +%s)
+          pnpm coverage:build:ios
+          {
+            echo "NATIVE_COVERAGE_OUTPUT=$GITHUB_WORKSPACE/.canyon_output"
+            echo "IOS_APP_PATH=$GITHUB_WORKSPACE/build/native-coverage/ios/DerivedData/Build/Products/Release-iphonesimulator/app.app"
+            echo "xcodebuild_s=$(( $(date +%s) - start ))"
+          } >> "$GITHUB_ENV"
+
       - name: 启动 iOS 模拟器
         run: |
           start=$(date +%s)
@@ -114,6 +133,7 @@ jobs:
           key: wda-${{ runner.os }}-${{ runner.arch }}-v1
 
       - name: 在模拟器上跑冒烟
+        id: smoke
         env:
           WDA_ROOT: ${{ runner.temp }}/WebDriverAgent
           WDA_DERIVED_DATA: ${{ runner.temp }}/wda-derived
@@ -121,9 +141,32 @@ jobs:
         run: |
           start=$(date +%s)
           export SKIP_BUILD=1
-          export IOS_APP_PATH="${GITHUB_WORKSPACE}/ios/build/Build/Products/Release-iphonesimulator/app.app"
+          export IOS_APP_PATH="${IOS_APP_PATH:-${GITHUB_WORKSPACE}/ios/build/Build/Products/Release-iphonesimulator/app.app}"
           bash e2e/scripts/run-ios-smoke.sh
           echo "smoke_script_s=$(( $(date +%s) - start ))" >> "$GITHUB_ENV"
+
+      - name: 写入 iOS JS 覆盖率概览
+        if: ${{ !cancelled() && env.COLLECT_NATIVE_COVERAGE == 'true' && hashFiles('.canyon_output/coverage-*.json') != '' }}
+        env:
+          SMOKE_OUTCOME: ${{ steps.smoke.outcome }}
+        run: |
+          report=$(pnpm --silent gen-coverage-report)
+          {
+            printf '## iOS JS 覆盖率\n\n仅统计已加载的业务模块。\n\n'
+            if [[ "$SMOKE_OUTCOME" != success ]]; then
+              printf '> 冒烟未通过，以下结果只基于已采集的快照，可能不完整。\n\n'
+            fi
+            printf '```text\n%s\n```\n' "$report"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: 归档 iOS 原始覆盖率快照
+        if: ${{ !cancelled() && env.COLLECT_NATIVE_COVERAGE == 'true' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: ios-native-js-coverage
+          path: .canyon_output/coverage-*.json
+          include-hidden-files: true
+          if-no-files-found: error
 
       - name: 写入耗时摘要
         if: always()
